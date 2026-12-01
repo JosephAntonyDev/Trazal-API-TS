@@ -1,6 +1,6 @@
-import type { WorkDocument } from '../domain/work-document.js';
+import type { LegacyWorkDocument, WorkDocument } from '../domain/work-document.js';
 
-export interface StoredWork { revision: string; document: WorkDocument }
+export interface StoredWork { revision: string; document: WorkDocument | LegacyWorkDocument }
 export interface Receipt { fingerprint: string; revision: string }
 export interface Change { id: string; revision: string }
 

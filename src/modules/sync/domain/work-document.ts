@@ -1,6 +1,15 @@
 import { ApplicationError, invalid } from '../../../shared/domain/application-error.js';
 
 export interface WorkDocument {
+  schemaVersion: 2;
+  work: { id: string; title: string; type: string; scope: string; vat: string | null; createdAt: string; startDate: string; endDate: string };
+  frozen: boolean;
+  concepts: { id: string; code: string; description: string; unit: string; quantity: string; unitPrice: string; plannedStartDate: string; plannedEndDate: string }[];
+  plan: { conceptId: string; date: string; quantity: string }[];
+  progress: { id: string; conceptId: string; date: string; quantity: string; note: string }[];
+  expenses: { id: string; date: string; category: string; description: string; amount: string; vat: string }[];
+}
+export interface LegacyWorkDocument {
   schemaVersion: 1;
   work: { id: string; title: string; type: string; scope: string; vat: string | null; createdAt: string };
   frozen: boolean;
@@ -9,6 +18,7 @@ export interface WorkDocument {
   progress: { id: string; conceptId: string; date: string; quantity: string; note: string }[];
   expenses: { id: string; date: string; category: string; description: string; amount: string; vat: string }[];
 }
+export interface ActualConceptDates { conceptId: string; actualStartDate: string | null; actualEndDate: string | null }
 export const MAX_BODY = 512 * 1024;
 const types = ['Caminos y carreteras','Agua potable y drenaje','Escuelas','Electrificación','Edificación','Otra obra civil'];
 const categories = ['Materiales','Mano de obra','Maquinaria','Subcontratos','Servicios','Gastos de oficina','Gastos de oficina de campo','Depreciación, mantenimiento y rentas','Indirectos','Otros gastos'];
@@ -34,21 +44,29 @@ function decimal(v: unknown, scale: number, max: bigint, positive=false): bigint
 function unique(set: Set<string>, key: string) { if(set.has(key)) invalid('Registro duplicado.');set.add(key); }
 export function validateDocument(input: unknown, workId: string): WorkDocument {
   const d=object(input,['schemaVersion','work','frozen','concepts','plan','progress','expenses']);
-  if(d.schemaVersion!==1 || typeof d.frozen!=='boolean') invalid('Versión de documento incompatible.');
-  const w=object(d.work,['id','title','type','scope','vat','createdAt']);if(id(w.id)!==workId) invalid('La obra no coincide con la ruta.');
+  if(d.schemaVersion!==2 || typeof d.frozen!=='boolean') invalid('Versión de documento incompatible.');
+  const w=object(d.work,['id','title','type','scope','vat','createdAt','startDate','endDate']);if(id(w.id)!==workId) invalid('La obra no coincide con la ruta.');
   str(w.title,180,true);if(!types.includes(str(w.type,80)))invalid('Tipo de obra desconocido.');str(w.scope,240);
   if(w.vat!==null)decimal(w.vat,10,100n);
   const created=str(w.createdAt,40,true);if(!/^\d{4}-\d\d-\d\dT.*(?:Z|\+00:00)$/.test(created)||!Number.isFinite(Date.parse(created)))invalid('Fecha de creación inválida.');
+  const projectStart=date(w.startDate),projectEnd=date(w.endDate);if(projectStart>projectEnd)invalid('El inicio del proyecto debe ser anterior o igual a su fin.');
   const quantities=new Map<string,bigint>();const codes=new Set<string>();
+  const conceptDates=new Map<string,{start:string;end:string}>();
   for(const item of list(d.concepts,2000)) {
-    const c=object(item,['id','code','description','unit','quantity','unitPrice']);const key=id(c.id);
+    const c=object(item,['id','code','description','unit','quantity','unitPrice','plannedStartDate','plannedEndDate']);const key=id(c.id);
     if(quantities.has(key))invalid('Concepto duplicado.');unique(codes,str(c.code,40,true).trim().toUpperCase());str(c.description,500,true);str(c.unit,30,true);
+    const start=date(c.plannedStartDate),end=date(c.plannedEndDate);
+    if(start>end)invalid('El inicio planeado del concepto debe ser anterior o igual a su fin.');
+    if(start<projectStart||end>projectEnd)invalid('Las fechas planeadas del concepto deben quedar dentro de las fechas del proyecto.');
+    conceptDates.set(key,{start,end});
     quantities.set(key,decimal(c.quantity,4,100000000n,true)*1000000n);decimal(c.unitPrice,4,100000000n);
   }
   const planned=new Map<string,bigint>();const dates=new Set<string>();
   for(const item of list(d.plan,10000)) {
     const p=object(item,['conceptId','date','quantity']);const key=id(p.conceptId);if(!quantities.has(key))invalid('Programa sin concepto.');
-    unique(dates,key+date(p.date));const sum=(planned.get(key)??0n)+decimal(p.quantity,4,100000000n,true)*1000000n;
+    const day=date(p.date),window=conceptDates.get(key)!;
+    if(day<window.start||day>window.end)invalid('La fecha del programa debe quedar dentro del periodo planeado del concepto.');
+    unique(dates,key+day);const sum=(planned.get(key)??0n)+decimal(p.quantity,4,100000000n,true)*1000000n;
     if(sum>quantities.get(key)!)invalid('El programa excede la cantidad contratada.');planned.set(key,sum);
   }
   if(d.frozen) {
@@ -71,6 +89,20 @@ export function validateDocument(input: unknown, workId: string): WorkDocument {
   }
   return input as WorkDocument;
 }
+export function deriveActualDates(document: WorkDocument | LegacyWorkDocument): ActualConceptDates[] {
+  const progressByConcept=new Map<string,WorkDocument['progress']>();
+  for(const item of document.progress) {
+    const records=progressByConcept.get(item.conceptId)??[];
+    records.push(item);progressByConcept.set(item.conceptId,records);
+  }
+  return document.concepts.map(concept=>{
+    const progress=(progressByConcept.get(concept.id)??[]).sort((a,b)=>a.date.localeCompare(b.date));
+    const start=progress.find(item=>decimal(item.quantity,10,100000000n,true)>0n)?.date??null;
+    const target=decimal(concept.quantity,4,100000000n,true)*1000000n;
+    const end=progress.find(item=>decimal(item.quantity,10,100000000n,true)>=target)?.date??null;
+    return {conceptId:concept.id,actualStartDate:start,actualEndDate:end};
+  });
+}
 export function canonical(value: unknown): string {
   if(Array.isArray(value)) return '['+value.map(canonical).join(',')+']';
   if(value!==null && typeof value==='object') return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
@@ -81,9 +113,20 @@ function unchanged<T>(old:T[],next:T[],key:(item:T)=>string,exact:boolean) {
   const right=keyed(next,key);if(exact&&old.length!==next.length)return false;
   return [...keyed(old,key)].every(([k,v])=>right.get(k)===v);
 }
-export function validateTransition(old: WorkDocument, next: WorkDocument) {
+function unchangedLegacyConcepts(old:LegacyWorkDocument['concepts'],next:WorkDocument['concepts']) {
+  if(old.length!==next.length)return false;
+  const updated=new Map(next.map(concept=>{
+    const {plannedStartDate:_start,plannedEndDate:_end,...fields}=concept;
+    return [concept.id,canonical(fields)] as const;
+  }));
+  return old.every(concept=>updated.get(concept.id)===canonical(concept));
+}
+export function validateTransition(old: WorkDocument | LegacyWorkDocument, next: WorkDocument) {
   if(old.work.createdAt!==next.work.createdAt) throw new ApplicationError('immutable_creation','La fecha de creación no se modifica.');
-  if(old.frozen && (!next.frozen || !unchanged(old.concepts,next.concepts,c=>c.id,true) || !unchanged(old.plan,next.plan,p=>p.conceptId+p.date,true)))
+  const conceptsUnchanged=old.schemaVersion===1
+    ? unchangedLegacyConcepts(old.concepts,next.concepts)
+    : unchanged(old.concepts,next.concepts,c=>c.id,true);
+  if(old.frozen && (!next.frozen || !conceptsUnchanged || !unchanged(old.plan,next.plan,p=>p.conceptId+p.date,true)))
     throw new ApplicationError('immutable_baseline','La línea base fijada no puede reemplazarse.');
   if(!unchanged(old.progress,next.progress,p=>p.id,false))throw new ApplicationError('immutable_progress','Los cortes existentes requieren un flujo de corrección con historial.');
   const expenses=new Set(next.expenses.map(e=>e.id));if(old.expenses.some(e=>!expenses.has(e.id)))throw new ApplicationError('expense_deletion','La eliminación de gastos no está habilitada.');

@@ -1,8 +1,8 @@
-# Trazal-API-TS · 0.6.0
+# Trazal-API-TS · 0.7.0
 
 Para trabajar con el equipo: [guía de contribución, comprobaciones y tareas](CONTRIBUTING.md).
 
-Backend TypeScript para Cloudflare Workers. PostgreSQL conserva documentos JSONB de obra con revisiones; SQLite sigue siendo la base de trabajo del escritorio. No requiere un servidor Node permanente. Este repositorio contiene la API independiente; el cliente C# / SQLite está en [Trazal-app](https://github.com/JosephAntonyDev/Trazal-app). Desplegado en Cloudflare el 15 de noviembre de 2026: [estado público](https://trazal-api.trazaldev.workers.dev/health). Hyperdrive y Firebase están configurados; la lectura/escritura remota con sesión real sigue pendiente de prueba.
+Backend TypeScript para Cloudflare Workers. PostgreSQL conserva documentos JSONB de obra con revisiones; SQLite sigue siendo la base de trabajo del escritorio. No requiere un servidor Node permanente. Este repositorio contiene la API independiente; el cliente C# / SQLite está en [Trazal-app](https://github.com/JosephAntonyDev/Trazal-app). El código local es 0.7.0 con contrato de sincronización v2; el despliegue documentado del 15 de noviembre de 2026 corresponde a 0.6.0: [estado público](https://trazal-api.trazaldev.workers.dev/health). Hyperdrive y Firebase están configurados; la lectura/escritura remota con sesión real sigue pendiente de prueba.
 
 ## Empezar aquí
 
@@ -18,6 +18,7 @@ Arquitectura hexagonal por módulos de identidad y sincronización: [estructura 
 - Revisión optimista: `If-Match` debe coincidir con la obra del servidor. Dos equipos no se sobrescriben silenciosamente. Una solicitud repetida con la misma clave y contenido conserva el resultado; una clave reutilizada con otro contenido se rechaza.
 - Cursor por cuenta ordenado bajo bloqueo transaccional. El reloj se confirma junto con el documento para no omitir cambios entre transacciones concurrentes.
 - Catálogo/programa fijados inmutables, avances existentes conservados, límite del 100 %, categorías y cantidades validadas.
+- La versión 2 del documento requiere fechas planeadas de inicio y fin del proyecto y de cada concepto. El programa debe quedar dentro del periodo del concepto y este dentro del periodo del proyecto. La descarga incluye fechas reales derivadas: inicio en el primer avance positivo y término al alcanzar la cantidad contratada.
 - El cliente de Trazal-app implementa cola SQLite durable, reintento después de perder una respuesta, descarga transaccional y detección de una edición local durante la descarga. Restaurar un `.trazal` borra cola/cursor/vinculación de la copia, evitando reproducir solicitudes antiguas.
 
 ## Desarrollo sin cuentas de nube
@@ -84,8 +85,12 @@ Todas las rutas `/v1` requieren `Authorization: Bearer <Firebase ID token>`. Res
 | GET `/health` | Servicio y versión, sin consulta a PostgreSQL. |
 | GET `/v1/me` | UID verificado y habilitación de la cuenta. |
 | GET `/v1/sync/changes?cursor=0` | Hasta 100 IDs/revisiones, `nextCursor` y `hasMore`; sin documentos completos. |
-| GET `/v1/works/{id}` | `{ revision, document }` y ETag. |
-| PUT `/v1/works/{id}` | Documento schemaVersion 1. Cabeceras `If-Match: "0"` para crear o revisión conocida para editar, e `Idempotency-Key` de 32 caracteres hexadecimales. Retorna `{ revision }`. |
+| GET `/v1/works/{id}` | `{ revision, document, actualDates }` y ETag. `actualDates` contiene inicio y fin reales por concepto, derivados de los avances. |
+| PUT `/v1/works/{id}` | Documento schemaVersion 2. Cabeceras `If-Match: "0"` para crear o revisión conocida para editar, e `Idempotency-Key` de 32 caracteres hexadecimales. Retorna `{ revision }`. |
+
+El documento v2 agrega `work.startDate` y `work.endDate`, más `plannedStartDate` y `plannedEndDate` en cada concepto. La API exige inicio menor o igual al fin; las fechas de cada concepto deben quedar dentro del periodo del proyecto y cada registro `plan` dentro del periodo de su concepto. El proyecto conserva fechas explícitas y deben actualizarse cuando el programa cambie. La API rechaza escrituras nuevas con schemaVersion 1; los documentos v1 ya almacenados siguen siendo legibles y se pueden actualizar con un documento v2 si se preservan su línea base y avances existentes.
+
+Las fechas reales no se envían como campos modificables. `GET /v1/works/{id}` las deriva de `progress`: inicio es la primera fecha con cantidad acumulada positiva; término es la primera fecha donde se alcanza la cantidad contratada, o `null` mientras no se complete. El cliente compara esas fechas con las planeadas para mostrar adelanto o atraso.
 
 Las revisiones/cursor son cadenas enteras para conservar precisión. El ID local de 32 hexadecimales se conserva. Los perfiles, temas, archivos Excel originales, PDFs y adjuntos no se suben.
 

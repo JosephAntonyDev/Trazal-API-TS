@@ -25,7 +25,7 @@ export function createHandler(dependencies:Dependencies) {
       if(origin){const allowed=(env.ALLOWED_ORIGINS??'').split(',').map(x=>x.trim());if(!allowed.includes(origin))throw new ApiError(403,'origin_denied','Origen no permitido.');headers.set('access-control-allow-origin',origin);headers.set('vary','Origin');headers.set('access-control-expose-headers','ETag, X-Request-Id');}
       if(request.method==='OPTIONS'){headers.set('access-control-allow-methods','GET, PUT, OPTIONS');headers.set('access-control-allow-headers','Authorization, Content-Type, If-Match, Idempotency-Key');return new Response(null,{status:204,headers});}
       const url=new URL(request.url);
-      if(url.pathname==='/health'&&request.method==='GET')return json({service:'trazal-api',version:'0.6.0'});
+      if(url.pathname==='/health'&&request.method==='GET')return json({service:'trazal-api',version:'0.7.0'});
       if(!env.FIREBASE_PROJECT_ID)throw new ApiError(503,'auth_not_configured','Firebase Auth está pendiente de configurar.');
       const uid=await dependencies.auth(request,env.FIREBASE_PROJECT_ID);
       if(!['GET','PUT'].includes(request.method))throw new ApiError(405,'method_not_allowed','Método no permitido.');
