@@ -29,7 +29,10 @@ async function request(path:string,method='GET',document?:unknown,revision='0',k
   if(document!==undefined){body=JSON.stringify(document);headers.set('content-type','application/json');headers.set('if-match','"'+revision+'"');headers.set('idempotency-key',key);}
   return handler(new Request('https://api.test'+path,{method,headers,...(body?{body}:{})}),env,ctx);
 }
-before(async()=>{await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));});
+before(async()=>{
+  await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));
+  await pg.exec(await readFile(new URL('../migrations/002_work_schedule.sql',import.meta.url),'utf8'));
+});
 after(async()=>pg.close());
 test('health público; datos privados necesitan sesión; falta configuración falla cerrada',async()=>{
   const health=await handler(new Request('https://api.test/health'),{},ctx);
@@ -99,6 +102,14 @@ test('permite actualizar a v2 una línea base v1 almacenada sin alterar sus dato
   assert.doesNotThrow(()=>validateTransition(legacy,next));
   next.concepts[0]!.unitPrice='30';
   assert.throws(()=>validateTransition(legacy,next));
+});
+test('PostgreSQL exige fechas de proyecto y conceptos en documentos v2',async()=>{
+  const d=fixture();d.concepts[0]!.plannedStartDate='2026-01-03';
+  await pg.query('INSERT INTO accounts(uid) VALUES($1)',['schedule-check']);
+  await assert.rejects(pg.query(
+    'INSERT INTO works(owner_uid,id,revision,document) VALUES($1,$2,1,$3::jsonb)',
+    ['schedule-check',d.work.id,JSON.stringify(d)]
+  ));
 });
 test('cursor devuelve cambios ordenados y nunca datos de otra cuenta',async()=>{
   const response=await request('/v1/sync/changes');const feed=await response.json() as {changes:{id:string;revision:string}[];nextCursor:string};
