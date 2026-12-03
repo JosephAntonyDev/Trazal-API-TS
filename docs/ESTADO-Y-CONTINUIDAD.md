@@ -33,7 +33,7 @@ Los siguientes son identificadores de configuración, no contraseñas. Acceder a
 | Neon project ID | `solitary-hat-88632140` |
 | Neon rama / base | `production` / `neondb` |
 | Neon región / plan observado | AWS US East 1, N. Virginia (`us-east-1`) / Free |
-| Esquema instalado | Migración `001_sync.sql`, versión `1` |
+| Esquema registrado en el despliegue documentado | Migración `001_sync.sql`, versión `1` (el código actual incorpora también la migración `002_work_schedule.sql`, aún no aplicada al entorno remoto documentado) |
 | Usuario de ejecución PostgreSQL | `trazal_runtime` |
 | Hyperdrive | `trazal-postgres` |
 | Hyperdrive ID | `53b66912c5c94cbbbbc49a00eff3e535` |

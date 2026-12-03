@@ -1,5 +1,5 @@
 import { ApplicationError } from '../../../shared/domain/application-error.js';
-import { canonical, validateDocument, validateTransition } from '../domain/work-document.js';
+import { canonical, deriveActualDates, validateDocument, validateTransition } from '../domain/work-document.js';
 import type { Fingerprint, SyncStore } from './ports.js';
 
 export class SyncService {
@@ -19,7 +19,7 @@ export class SyncService {
     return this.store.withAccount(uid, async transaction => {
       const work = await transaction.findWork(id);
       if (!work) throw new ApplicationError('work_not_found', 'No se encontró esta obra en tu cuenta.');
-      return work;
+      return { ...work, actualDates: deriveActualDates(work.document) };
     });
   }
 

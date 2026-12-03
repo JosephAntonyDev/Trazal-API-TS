@@ -7,7 +7,7 @@ import {PGlite} from '@electric-sql/pglite';
 import type {Database,Row} from '../src/shared/adapters/postgres/database.js';
 import {createHandler} from '../src/worker.js';
 import {ApiError} from '../src/adapters/http/api-error.js';
-import {canonical,validateDocument,MAX_BODY,type WorkDocument} from '../src/modules/sync/domain/work-document.js';
+import {canonical,validateDocument,validateTransition,MAX_BODY,type LegacyWorkDocument,type WorkDocument} from '../src/modules/sync/domain/work-document.js';
 
 const pg=new PGlite();
 function adapt(client:Pick<PGlite,'query'>):Database {
@@ -20,8 +20,8 @@ const handler=createHandler({auth:async request=>{
 const env={FIREBASE_PROJECT_ID:'test-project'};const ctx={waitUntil:(_:Promise<unknown>)=>{}};
 let serial=1;const guid=()=> (serial++).toString(16).padStart(32,'0');
 export function fixture(workId=guid()):WorkDocument {
-  const conceptId=guid();return {schemaVersion:1,work:{id:workId,title:'Banqueta',type:'Caminos y carreteras',scope:'100 m²',vat:'16',createdAt:'2026-01-01T00:00:00Z'},frozen:true,
-    concepts:[{id:conceptId,code:'0001',description:'Construcción de banqueta',unit:'m²',quantity:'100',unitPrice:'25.5'}],
+  const conceptId=guid();return {schemaVersion:2,work:{id:workId,title:'Banqueta',type:'Caminos y carreteras',scope:'100 m²',vat:'16',createdAt:'2026-01-01T00:00:00Z',startDate:'2026-01-02',endDate:'2026-01-02'},frozen:true,
+    concepts:[{id:conceptId,code:'0001',description:'Construcción de banqueta',unit:'m²',quantity:'100',unitPrice:'25.5',plannedStartDate:'2026-01-02',plannedEndDate:'2026-01-02'}],
     plan:[{conceptId,date:'2026-01-02',quantity:'100'}],progress:[],expenses:[]};
 }
 async function request(path:string,method='GET',document?:unknown,revision='0',key=guid(),owner='alice') {
@@ -29,10 +29,14 @@ async function request(path:string,method='GET',document?:unknown,revision='0',k
   if(document!==undefined){body=JSON.stringify(document);headers.set('content-type','application/json');headers.set('if-match','"'+revision+'"');headers.set('idempotency-key',key);}
   return handler(new Request('https://api.test'+path,{method,headers,...(body?{body}:{})}),env,ctx);
 }
-before(async()=>{await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));});
+before(async()=>{
+  await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));
+  await pg.exec(await readFile(new URL('../migrations/002_work_schedule.sql',import.meta.url),'utf8'));
+});
 after(async()=>pg.close());
 test('health público; datos privados necesitan sesión; falta configuración falla cerrada',async()=>{
-  assert.equal((await handler(new Request('https://api.test/health'),{},ctx)).status,200);
+  const health=await handler(new Request('https://api.test/health'),{},ctx);
+  assert.equal(health.status,200);assert.deepEqual(await health.json(),{service:'trazal-api',version:'0.7.0'});
   assert.equal((await handler(new Request('https://api.test/v1/me'),env,ctx)).status,401);
   assert.equal((await handler(new Request('https://api.test/v1/me'),{},ctx)).status,503);
 });
@@ -42,6 +46,9 @@ test('valida cantidades con enteros exactos, fechas y campos desconocidos',()=>{
     const copy=structuredClone(d);mutate(copy);assert.throws(()=>validateDocument(copy,copy.work.id));
   }
   assert.throws(()=>validateDocument({...d,ownerUid:'bob'},d.work.id));
+  const outsideProject=structuredClone(d);outsideProject.work.endDate='2026-01-01';assert.throws(()=>validateDocument(outsideProject,outsideProject.work.id));
+  const outsideConcept=structuredClone(d);outsideConcept.plan[0]!.date='2026-01-03';assert.throws(()=>validateDocument(outsideConcept,outsideConcept.work.id));
+  assert.throws(()=>validateDocument({...d,schemaVersion:1},d.work.id));
 });
 test('subir, descargar y reintentar conserva una sola revisión',async()=>{
   const d=fixture();const path='/v1/works/'+d.work.id;const key=guid();
@@ -73,6 +80,36 @@ test('avance no supera 100%, no disminuye y conserva cortes ya sincronizados',as
   d.progress[0]!.quantity='50';const first=await (await request(path,'PUT',d)).json() as {revision:string};
   d.progress[0]!.quantity='60';assert.equal((await request(path,'PUT',d,first.revision)).status,409);
   d.progress[0]!.quantity='50';d.progress.push({id:guid(),conceptId:key,date:'2026-01-04',quantity:'40',note:''});assert.equal((await request(path,'PUT',d,first.revision)).status,400);
+});
+test('GET expone inicio real y fecha de terminación derivadas de los avances',async()=>{
+  const d=fixture();const conceptId=d.concepts[0]!.id;const path='/v1/works/'+d.work.id;
+  d.progress=[
+    {id:guid(),conceptId,date:'2026-01-03',quantity:'50',note:''},
+    {id:guid(),conceptId,date:'2026-01-04',quantity:'100',note:''}
+  ];
+  await request(path,'PUT',d);
+  const result=await (await request(path)).json() as {actualDates:{conceptId:string;actualStartDate:string|null;actualEndDate:string|null}[]};
+  assert.deepEqual(result.actualDates,[{conceptId,actualStartDate:'2026-01-03',actualEndDate:'2026-01-04'}]);
+});
+test('permite actualizar a v2 una línea base v1 almacenada sin alterar sus datos',()=>{
+  const next=fixture();
+  const {startDate:_start,endDate:_end,...legacyWork}=next.work;
+  const legacy:LegacyWorkDocument={
+    schemaVersion:1,work:legacyWork,frozen:next.frozen,
+    concepts:next.concepts.map(({plannedStartDate:_conceptStart,plannedEndDate:_conceptEnd,...concept})=>concept),
+    plan:next.plan,progress:next.progress,expenses:next.expenses
+  };
+  assert.doesNotThrow(()=>validateTransition(legacy,next));
+  next.concepts[0]!.unitPrice='30';
+  assert.throws(()=>validateTransition(legacy,next));
+});
+test('PostgreSQL exige fechas de proyecto y conceptos en documentos v2',async()=>{
+  const d=fixture();d.concepts[0]!.plannedStartDate='2026-01-03';
+  await pg.query('INSERT INTO accounts(uid) VALUES($1)',['schedule-check']);
+  await assert.rejects(pg.query(
+    'INSERT INTO works(owner_uid,id,revision,document) VALUES($1,$2,1,$3::jsonb)',
+    ['schedule-check',d.work.id,JSON.stringify(d)]
+  ));
 });
 test('cursor devuelve cambios ordenados y nunca datos de otra cuenta',async()=>{
   const response=await request('/v1/sync/changes');const feed=await response.json() as {changes:{id:string;revision:string}[];nextCursor:string};
