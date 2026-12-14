@@ -32,6 +32,7 @@ async function request(path:string,method='GET',document?:unknown,revision='0',k
 before(async()=>{
   await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));
   await pg.exec(await readFile(new URL('../migrations/002_work_schedule.sql',import.meta.url),'utf8'));
+  await pg.exec(await readFile(new URL('../migrations/003_financial_schedule.sql',import.meta.url),'utf8'));
 });
 after(async()=>pg.close());
 test('health público; datos privados necesitan sesión; falta configuración falla cerrada',async()=>{
@@ -123,6 +124,27 @@ test('rechaza carga grande, falta de revisión y CORS abierto',async()=>{
   assert.equal((await handler(missing,env,ctx)).status,428);
   assert.equal((await handler(new Request('https://api.test/health',{headers:{origin:'https://untrusted.test'}}),env,ctx)).status,403);
 });
+test('v3 conserva cobros, valida costos y congela el reparto monetario', async () => {
+  const base = fixture();
+  const day = {conceptId:base.concepts[0]!.id,date:base.work.startDate,amount:'2550'};
+  const income = {id:guid(),date:day.date,category:'Anticipo',amount:'500',vat:'16',description:'Inicio'};
+  const expense = {...income,id:guid(),category:'Campo · Trabajos previos y auxiliares'};
+  const doc: WorkDocument = {...base,schemaVersion:3,incomes:[income],moneyPlan:[day],expenses:[expense]};
+  const path = '/v1/works/' + doc.work.id;
+  const saved = await request(path,'PUT',doc);
+  assert.ok(saved.ok, await saved.text());
+  const validate = (patch:object) => validateDocument({...doc,...patch},doc.work.id);
+  for (const amount of ['2549.99','2550.01','1.001','0']) assert.throws(() => validate({moneyPlan:[{...day,amount}]}));
+  assert.throws(() => validate({moneyPlan:[day,day]}));
+  assert.throws(() => validate({incomes:[expense]}));
+  assert.throws(() => validate({expenses:[income]}));
+  assert.throws(() => validateTransition(doc,base));
+  assert.throws(() => validateTransition(doc,{...doc,incomes:[]}));
+  assert.throws(() => validateTransition(doc,{...doc,moneyPlan:[]}));
+  assert.throws(() => validateTransition(base,doc));
+  validateTransition(base,{...doc,moneyPlan:[]});
+});
+
 test('cuenta deshabilitada y límite de frecuencia',async()=>{
   await request('/v1/me','GET',undefined,'0',guid(),'bob');await pg.query('UPDATE accounts SET disabled=true WHERE uid=$1',['bob']);
   assert.equal((await request('/v1/me','GET',undefined,'0',guid(),'bob')).status,403);

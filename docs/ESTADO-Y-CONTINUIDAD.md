@@ -33,7 +33,7 @@ Los siguientes son identificadores de configuración, no contraseñas. Acceder a
 | Neon project ID | `solitary-hat-88632140` |
 | Neon rama / base | `production` / `neondb` |
 | Neon región / plan observado | AWS US East 1, N. Virginia (`us-east-1`) / Free |
-| Esquema registrado en el despliegue documentado | Migración `001_sync.sql`, versión `1` (el código actual incorpora también la migración `002_work_schedule.sql`, aún no aplicada al entorno remoto documentado) |
+| Esquema registrado en el despliegue documentado | Versión 1 el 15/11/2026. La sincronización financiera v3 requiere las migraciones hasta `003_financial_schedule.sql`. |
 | Usuario de ejecución PostgreSQL | `trazal_runtime` |
 | Hyperdrive | `trazal-postgres` |
 | Hyperdrive ID | `53b66912c5c94cbbbbc49a00eff3e535` |
@@ -81,7 +81,7 @@ WHERE schemaname = 'public'
 ORDER BY tablename;
 ```
 
-Si el editor muestra una transacción fallida, pulsar **ROLLBACK** antes de estas consultas. La versión esperada hoy es 1 y la segunda consulta devuelve cuatro tablas; esto confirma presencia, no valida por sí solo cada permiso o columna. `npm run migrate` comprueba/aplica actualmente solo la migración 001; al añadir migraciones futuras habrá que ampliar el ejecutor, no basta con crear otro archivo SQL.
+Si el editor muestra una transacción fallida, ejecuta `ROLLBACK` antes de consultar. Para el contrato v3 comprueba las versiones 1, 2 y 3 en `schema_migrations`. La segunda consulta verifica la presencia de las cuatro tablas. Consulta la [guía de migración](CLOUDFLARE-GITHUB.md) para aplicar versiones pendientes.
 
 ## Variables: ubicación exacta
 

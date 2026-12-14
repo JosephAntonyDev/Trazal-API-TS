@@ -13,6 +13,8 @@ import {ApiError} from '../src/adapters/http/api-error.js';
 const executable=resolve(process.env.TRAZAL_DESKTOP_TEST_EXE??'../Trazal_Desktop/build/output/Release/tests/Trazal.Tests.exe');
 try { await access(executable); } catch { throw new Error('Compila Trazal-app y define TRAZAL_DESKTOP_TEST_EXE con la ruta a Trazal.Tests.exe.'); }
 const pg=new PGlite();await pg.exec(await readFile(new URL('../migrations/001_sync.sql',import.meta.url),'utf8'));
+await pg.exec(await readFile(new URL('../migrations/002_work_schedule.sql',import.meta.url),'utf8'));
+await pg.exec(await readFile(new URL('../migrations/003_financial_schedule.sql',import.meta.url),'utf8'));
 function adapt(client:Pick<PGlite,'query'>):Database{return {query:async<T extends Row>(sql:string,params:unknown[]=[]) => (await client.query<T>(sql,params)).rows,transaction:fn=>pg.transaction(tx=>fn(adapt(tx))) };}
 const handler=createHandler({auth:async req=>{if(req.headers.get('authorization')!=='Bearer integration-test')throw new ApiError(401,'invalid_token','Sesión inválida.');return 'integration-user';},repository:()=>({store:new PostgresSyncStore(adapt(pg)),close:async()=>{}}),fingerprint:sha256});
 const server=createServer(async(req,res)=>{
