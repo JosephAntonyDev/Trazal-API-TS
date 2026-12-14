@@ -2,7 +2,7 @@
 
 Para trabajar con el equipo: [guía de contribución, comprobaciones y tareas](CONTRIBUTING.md).
 
-Backend TypeScript para Cloudflare Workers. PostgreSQL conserva documentos JSONB de obra con revisiones; SQLite sigue siendo la base de trabajo del escritorio. No requiere un servidor Node permanente. Este repositorio contiene la API independiente; el cliente C# / SQLite está en [Trazal-app](https://github.com/JosephAntonyDev/Trazal-app). El código local es 0.7.0 con contrato de sincronización v2; el despliegue documentado del 15 de noviembre de 2026 corresponde a 0.6.0: [estado público](https://trazal-api.trazaldev.workers.dev/health). Hyperdrive y Firebase están configurados; la lectura/escritura remota con sesión real sigue pendiente de prueba.
+Backend TypeScript para Cloudflare Workers. PostgreSQL conserva documentos JSONB de obra con revisiones; SQLite sigue siendo la base de trabajo del escritorio. No requiere un servidor Node permanente. Este repositorio contiene la API independiente; el cliente C# / SQLite está en [Trazal-app](https://github.com/JosephAntonyDev/Trazal-app). El código local es 0.7.0 con soporte de sincronización v2 y v3. El despliegue documentado del 15 de noviembre de 2026 corresponde a 0.6.0: [estado público](https://trazal-api.trazaldev.workers.dev/health). Hyperdrive y Firebase están configurados; la lectura/escritura remota con sesión real sigue pendiente de prueba.
 
 ## Empezar aquí
 
@@ -14,7 +14,7 @@ Arquitectura hexagonal por módulos de identidad y sincronización: [estructura 
 
 - Verificación de Firebase ID tokens mediante RS256, claves públicas oficiales con caché, issuer, audience, expiración, issued-at, auth_time, UID y correo confirmado. No acepta custom tokens ni tiene modo anónimo de escritura.
 - Aislamiento por UID autenticado en cada consulta. El cliente no elige un propietario ni envía cadenas SQL.
-- Subida y descarga de obras completas, línea base, avances y gastos; cantidades e importes viajan como cadenas decimales. La validación utiliza enteros escalados, no aritmética binaria para comparar cantidades.
+- Subida y descarga de obras completas, línea base, avances, gastos, ingresos y reparto monetario. Cantidades e importes viajan como cadenas decimales. La validación utiliza enteros escalados, no aritmética binaria para comparar cantidades.
 - Revisión optimista: `If-Match` debe coincidir con la obra del servidor. Dos equipos no se sobrescriben silenciosamente. Una solicitud repetida con la misma clave y contenido conserva el resultado; una clave reutilizada con otro contenido se rechaza.
 - Cursor por cuenta ordenado bajo bloqueo transaccional. El reloj se confirma junto con el documento para no omitir cambios entre transacciones concurrentes.
 - Catálogo/programa fijados inmutables, avances existentes conservados, límite del 100 %, categorías y cantidades validadas.
@@ -58,7 +58,7 @@ El deploy genera la configuración de producción desde esos valores; ya no depe
 ### Preparación de infraestructura
 
 1. Crear PostgreSQL en el proveedor elegido, con TLS. El plan de Workers no incluye alojamiento PostgreSQL. Separar el usuario de migraciones del usuario de ejecución; este último solo necesita SELECT/INSERT/UPDATE/DELETE sobre `accounts`, `works`, `sync_requests` y acceso al esquema. No exponer la base directamente al escritorio.
-2. Con `DATABASE_URL` en el entorno del equipo administrador, ejecutar `npm run migrate`. El ejecutor aplica en orden las migraciones numeradas pendientes en `migrations/`, dentro de una transacción con bloqueo. La migración 002 agrega validación PostgreSQL al campo JSONB para fechas del proyecto y periodos de conceptos v2; conserva legibles documentos v1 ya guardados. No borra tablas ni debe correr desde peticiones HTTP.
+2. Antes de desplegar, ejecutar `npm run migrate` con la conexión administrativa en `DATABASE_URL`. El script aplica las migraciones pendientes en orden dentro de una transacción con bloqueo. La 002 valida fechas y la [003](migrations/003_financial_schedule.sql) admite documentos financieros v3 conservando los documentos existentes. Consultar la [guía de despliegue](docs/CLOUDFLARE-GITHUB.md) para verificar el resultado.
 3. Crear Hyperdrive apuntando a esa base con **query caching desactivado** para lecturas de sincronización consistentes. No hace falta contratar Durable Objects, KV ni R2 para este alcance.
 4. `npm run prepare:deploy` genera `wrangler.production.jsonc` (ignorado por Git) a partir de `wrangler.jsonc` y las variables de build. Activa `workers_dev: true`, desactiva URLs de preview y añade:
 
@@ -86,18 +86,33 @@ Todas las rutas `/v1` requieren `Authorization: Bearer <Firebase ID token>`. Res
 | GET `/v1/me` | UID verificado y habilitación de la cuenta. |
 | GET `/v1/sync/changes?cursor=0` | Hasta 100 IDs/revisiones, `nextCursor` y `hasMore`; sin documentos completos. |
 | GET `/v1/works/{id}` | `{ revision, document, actualDates }` y ETag. `actualDates` contiene inicio y fin reales por concepto, derivados de los avances. |
-| PUT `/v1/works/{id}` | Documento schemaVersion 2. Cabeceras `If-Match: "0"` para crear o revisión conocida para editar, e `Idempotency-Key` de 32 caracteres hexadecimales. Retorna `{ revision }`. |
+| PUT `/v1/works/{id}` | Documento con `schemaVersion` 2 o 3. Cabeceras `If-Match: "0"` para crear o revisión conocida para editar, e `Idempotency-Key` de 32 caracteres hexadecimales. Retorna `{ revision }`. |
 
 El documento v2 agrega `work.startDate` y `work.endDate`, más `plannedStartDate` y `plannedEndDate` en cada concepto. La API exige inicio menor o igual al fin; las fechas de cada concepto deben quedar dentro del periodo del proyecto y cada registro `plan` dentro del periodo de su concepto. El proyecto conserva fechas explícitas y deben actualizarse cuando el programa cambie. PostgreSQL aplica la forma y coherencia de las nuevas fechas mediante la migración `002_work_schedule.sql`; la validación de calendario y del resto del contrato permanece en la API. La API rechaza escrituras nuevas con schemaVersion 1; los documentos v1 ya almacenados siguen siendo legibles y se pueden actualizar con un documento v2 si se preservan su línea base y avances existentes.
 
 Las fechas reales no se envían como campos modificables. `GET /v1/works/{id}` las deriva de `progress`: inicio es la primera fecha con cantidad acumulada positiva; término es la primera fecha donde se alcanza la cantidad contratada, o `null` mientras no se complete. El cliente compara esas fechas con las planeadas para mostrar adelanto o atraso.
+
+### Sincronización financiera v3
+
+El cliente envía el documento completo con `schemaVersion: 3` al usar ingresos, categorías financieras nuevas o un reparto monetario independiente. Debe incluir ambos arreglos, aunque estén vacíos.
+
+| Campo | Contenido y validación |
+| --- | --- |
+| `incomes` | Cada cobro lleva `id`, `date`, `category`, `description`, `amount` y `vat`. La categoría es `Anticipo` o `Estimación cobrada`. El importe sin IVA es positivo y la tasa va de 0 a 100. Ambos son cadenas con hasta dos decimales. |
+| `moneyPlan` | Cada asignación lleva `conceptId`, `date` y `amount`. Se admite un importe positivo por concepto y fecha dentro del periodo planeado, expresado como cadena con hasta dos decimales. |
+
+En `expenses` se conservan las categorías anteriores y se admite `Equipo y herramienta menor`. Los rubros indirectos llevan el prefijo `Central · ` o `Campo · `, por ejemplo `Central · Servicios`. Solo campo admite `Trabajos previos y auxiliares`. El [validador del documento](src/modules/sync/domain/work-document.ts) define la lista completa.
+
+El programa físico sigue en `plan`. Para conceptos sin reparto independiente, el escritorio calcula el importe a partir de las cantidades. Si hay reparto, la suma puede quedar pendiente en borrador y debe coincidir al fijar con la cantidad contratada por el precio unitario, redondeada a centavos. Por ejemplo, 100 unidades a 25.50 permiten asignar `"2550.00"` a una sola fecha aunque el trabajo dure varios días.
+
+Una obra v3 requiere un cliente compatible para editarla. La API rechaza volver a v2, omitir identificadores de ingresos existentes o cambiar el reparto de una línea base fijada. Una obra v2 ya fijada puede incorporar cobros al pasar a v3 con `moneyPlan: []`.
 
 Las revisiones/cursor son cadenas enteras para conservar precisión. El ID local de 32 hexadecimales se conserva. Los perfiles, temas, archivos Excel originales, PDFs y adjuntos no se suben.
 
 ## Decisiones y límites del piloto
 
 - Sincronización manual de las obras del espacio local: no hay consultas continuas ni una petición por pulsación de teclado. Obras sin cambios no se vuelven a subir. La unidad de conflicto y escritura es la obra completa; **aún no hay deltas por registro**. Es una primera versión conservadora para no mezclar presupuestos y líneas base de equipos distintos.
-- Máximo 512 KiB por documento, 100 obras por cuenta, 2,000 conceptos, 10,000 días programados, 5,000 avances y 5,000 gastos por obra; rige también el límite de bytes. Al superar un límite, la obra permanece en SQLite. Debemos medir obras reales antes de ampliar límites o pasar a deltas.
+- Máximo 512 KiB por documento, 100 obras por cuenta, 2,000 conceptos, 10,000 registros en `plan`, 10,000 en `moneyPlan`, 5,000 avances, 5,000 gastos y 5,000 ingresos por obra. Rige también el límite de bytes. Al superar un límite, la obra permanece en SQLite. Debemos medir obras reales antes de ampliar límites o pasar a deltas.
 - El cron elimina hasta 1,000 recibos de idempotencia de más de 30 días cada hora. No borra obras. Reintentar después de esa ventana mantiene la protección por revisión y puede requerir revisar un conflicto.
 - 120 operaciones exitosas por minuto/cuenta; respuesta 429 con `Retry-After`. No es una protección global contra abuso del endpoint. Revisar métricas reales y reglas de acceso antes de abrir registro público.
 - Actualmente cada usuario tiene un espacio propio; no hay organizaciones, permisos entre compañeros, invitaciones, eliminaciones remotas ni resolución visual de conflictos. Cuando hay conflicto, una copia queda en cada lado y la obra deja de sincronizarse hasta implementar/revisar la resolución.
