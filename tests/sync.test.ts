@@ -124,24 +124,31 @@ test('rechaza carga grande, falta de revisión y CORS abierto',async()=>{
   assert.equal((await handler(missing,env,ctx)).status,428);
   assert.equal((await handler(new Request('https://api.test/health',{headers:{origin:'https://untrusted.test'}}),env,ctx)).status,403);
 });
-test('v3 conserva cobros, valida costos y congela el reparto monetario', async () => {
+test('v3 conserva cobros, valida costos, subtipos de fianzas y congela el reparto monetario', async () => {
   const base = fixture();
   const day = {conceptId:base.concepts[0]!.id,date:base.work.startDate,amount:'2550'};
   const income = {id:guid(),date:day.date,category:'Anticipo',amount:'500',vat:'16',description:'Inicio'};
   const expense = {...income,id:guid(),category:'Campo · Trabajos previos y auxiliares'};
-  const doc: WorkDocument = {...base,schemaVersion:3,incomes:[income],moneyPlan:[day],expenses:[expense]};
+  const bond = {...income,id:guid(),category:'Central · Seguros y fianzas · Fianza de cumplimiento'};
+  const penalty = {...income,id:guid(),category:'Campo · Seguros y fianzas · Penalización por incumplimiento'};
+  const subcontract = {...income,id:guid(),category:'Subcontratos'};
+  const doc: WorkDocument = {...base,schemaVersion:3,incomes:[income],moneyPlan:[day],expenses:[expense, bond, penalty, subcontract]};
   const path = '/v1/works/' + doc.work.id;
   const saved = await request(path,'PUT',doc);
-  assert.ok(saved.ok, await saved.text());
+  assert.equal(saved.status, 200);
+  const rev = (await saved.json() as {revision:string}).revision;
   const validate = (patch:object) => validateDocument({...doc,...patch},doc.work.id);
   for (const amount of ['2549.99','2550.01','1.001','0']) assert.throws(() => validate({moneyPlan:[{...day,amount}]}));
   assert.throws(() => validate({moneyPlan:[day,day]}));
   assert.throws(() => validate({incomes:[expense]}));
   assert.throws(() => validate({expenses:[income]}));
+  assert.throws(() => validate({expenses:[{...bond,category:'Central · Seguros y fianzas · Tipo inexistente'}]}));
   assert.throws(() => validateTransition(doc,base));
   assert.throws(() => validateTransition(doc,{...doc,incomes:[]}));
   assert.throws(() => validateTransition(doc,{...doc,moneyPlan:[]}));
   assert.throws(() => validateTransition(base,doc));
+  assert.equal((await request(path,'PUT',base,rev)).status, 409);
+  assert.equal((await request(path,'PUT',{...doc,incomes:[]},rev)).status, 409);
   validateTransition(base,{...doc,moneyPlan:[]});
 });
 
