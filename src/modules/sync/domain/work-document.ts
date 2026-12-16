@@ -44,8 +44,11 @@ function decimal(v: unknown, scale: number, max: bigint, positive=false): bigint
   if(n>max*10n**BigInt(scale)||(positive&&n===0n)) invalid('Importe o cantidad fuera de rango.');return n;
 }
 function unique(set: Set<string>, key: string) { if(set.has(key)) invalid('Registro duplicado.');set.add(key); }
+const bondTypes = ['Fianza de anticipo', 'Fianza de cumplimiento', 'Endoso y vicios ocultos',
+  'Penalización por incumplimiento', 'Seguros generales'];
 const overhead = ['Honorarios, sueldos y prestaciones', 'Depreciación, mantenimiento y rentas',
-  'Servicios', 'Gastos de oficina', 'Seguros y fianzas'];
+  'Servicios', 'Gastos de oficina', 'Seguros y fianzas',
+  ...bondTypes.map(item => 'Seguros y fianzas · ' + item)];
 const financialCategories = [...categories, 'Equipo y herramienta menor',
   ...overhead.map(item => 'Central · ' + item),
   ...[...overhead, 'Trabajos previos y auxiliares'].map(item => 'Campo · ' + item)];
@@ -165,9 +168,9 @@ function unchangedLegacyConcepts(old:LegacyWorkDocument['concepts'],next:WorkDoc
 }
 export function validateTransition(old: WorkDocument | LegacyWorkDocument, next: WorkDocument) {
   if (old.schemaVersion === 3) {
-    if (next.schemaVersion !== 3) invalid('Actualiza Trazal para guardar esta obra.');
+    if (next.schemaVersion !== 3) throw new ApplicationError('version_downgrade', 'Actualiza Trazal para guardar esta obra.');
     const retained = new Set(next.incomes?.map(i => i.id));
-    if (old.incomes?.some(i => !retained.has(i.id))) invalid('No se permite eliminar ingresos.');
+    if (old.incomes?.some(i => !retained.has(i.id))) throw new ApplicationError('income_deletion', 'No se permite eliminar ingresos.');
   }
   const priorMoney = old.schemaVersion === 3 ? old.moneyPlan ?? [] : [];
   if (old.frozen && !unchanged(priorMoney, next.moneyPlan ?? [], p => p.conceptId + p.date, true))
